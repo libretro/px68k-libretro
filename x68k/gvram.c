@@ -461,8 +461,18 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 	uint32_t off;
 	uint32_t i;
 	uint16_t v;
+	uint8_t tmask;
 
 	page &= 1;
+
+	/* Transparency only looks at the planes enabled in VC R2: a disabled
+	 * plane outputs 0, so a pixel whose enabled nibbles are all 0 is
+	 * transparent even if the other nibble (and so the palette index) is not. */
+	tmask = 0;
+	if (VCReg2[1] & (1 << (page * 2)))
+		tmask |= 0x0f;
+	if (VCReg2[1] & (2 << (page * 2)))
+		tmask |= 0xf0;
 
 	y = GrphScrollY[page * 2] + VLINE;
 	y0 = GrphScrollY[page * 2 + 1] + VLINE;
@@ -516,7 +526,7 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 				v = GET_WORD_W8(srcp);
 				srcp++;
 				v = (GVRAM[off] & 0xf0) | (v & 0x0f);
-				if (v != 0x00 && GrphPal[v] != 0)
+				if (v & tmask)
 					*destp = GrphPal[v];
 				destp++;
 
@@ -531,7 +541,7 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 			v = GET_WORD_W8(srcp);
 			srcp++;
 			v = (GVRAM[off] & 0xf0) | (v & 0x0f);
-			if (v != 0x00 && GrphPal[v] != 0)
+			if (v & tmask)
 				*destp = GrphPal[v];
 			destp++;
 
