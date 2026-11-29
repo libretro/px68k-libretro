@@ -2749,6 +2749,27 @@ bool retro_serialize(void *data, size_t size)
    return ret;
 }
 
+/* The machine is booted lazily: pre_main() loads the ROMs, resets the
+ * hardware and mounts the media the first time it is needed.  A frontend
+ * that auto-loads a save state (RetroArch "Auto Load State") calls
+ * retro_unserialize() before the first retro_run(), and the boot done by
+ * that first run would then wipe the state it has just loaded.  Booting on
+ * demand from retro_unserialize() as well lets the state land on a fully
+ * set up machine. */
+static void boot_machine_once(void)
+{
+   if (!firstcall)
+      return;
+
+   pre_main();
+   firstcall     = 0;
+   /* Initialization done */
+   update_variables(0);
+   audio_frame_fraction = 0.0;
+   soundbuf_size = next_audio_frame_size();
+   audio_buffer_reset();
+}
+
 bool retro_unserialize(const void *data, size_t size)
 {
    StateMem st;
@@ -2757,6 +2778,8 @@ bool retro_unserialize(const void *data, size_t size)
 
    if (!data || size > 0xffffffffU)
       return false;
+
+   boot_machine_once();
 
    /* The state's own header says whether this is a Run-Ahead rewind (fast) or
     * a state loaded for real. That is more reliable than the frontend's
@@ -3599,13 +3622,7 @@ void retro_run(void)
 
    if (firstcall)
    {
-      pre_main();
-      firstcall     = 0;
-      /* Initialization done */
-      update_variables(0);
-      audio_frame_fraction = 0.0;
-      soundbuf_size = next_audio_frame_size();
-      audio_buffer_reset();
+      boot_machine_once();
       return;
    }
 
