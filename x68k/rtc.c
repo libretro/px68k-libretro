@@ -87,6 +87,25 @@ void FASTCALL RTC_Write(uint32_t adr, uint8_t data)
 		RTC_Regs[0][15] = RTC_Regs[1][15] = data & 0x0c;
 }
 
+/* Level of the RP5C15 /ALARM OUT pin, which the X68000 wires to MFP GPIP0.
+ * With the 1 Hz and/or 16 Hz pulse enabled in register 15 (bit 3 / bit 2
+ * clear) the pin is a 50% duty square wave of that frequency, otherwise it
+ * idles high (the alarm-match output itself is not emulated).  The phase
+ * comes from the same free running counters as the GPIP0 interrupts below
+ * (10 MHz units, 1 Hz = 10000000, 16 Hz = 625000).  Games such as Garou
+ * Densetsu Special time a loop against this pin to calibrate the CPU speed
+ * and never leave it if the pin is stuck high. */
+uint8_t RTC_AlarmLevel(void)
+{
+	uint8_t level = 1;
+
+	if ( !(RTC_Regs[0][15]&8) && (RTC_Timer1>=5000000) )
+		level = 0;
+	if ( !(RTC_Regs[0][15]&4) && (RTC_Timer16>=312500) )
+		level = 0;
+	return level;
+}
+
 void RTC_Timer(int clock)
 {
 	RTC_Timer1  += clock;

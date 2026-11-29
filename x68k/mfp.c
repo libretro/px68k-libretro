@@ -8,6 +8,7 @@
 #include "m68000.h"
 #include "winx68k.h"
 #include "keyboard.h"
+#include "rtc.h"
 
 uint8_t LastKey = 0;
 
@@ -153,10 +154,10 @@ static uint8_t GetGPIP(void)
 	uint8_t ret = 0x20; /* bit 5 is always 1 */
 	int hpos    = (int)(ICount % HSYNC_CLK);
 
+	/* bit 0 = RTC /ALARM OUT (1 Hz / 16 Hz pulse), bit 1 = EXPON (always 1) */
+	ret     |= 0x02 | RTC_AlarmLevel();
 	if ((vline >= CRTC_VSTART) && (vline < CRTC_VEND))
-		ret     |= 0x13;
-	else
-		ret     |= 0x03;
+		ret     |= 0x10;
 
 	if ((hpos >= ((int)CRTC_Regs[0x05] * HSYNC_CLK / CRTC_Regs[0x01])) &&
 	    (hpos < ((int)CRTC_Regs[0x07] * HSYNC_CLK / CRTC_Regs[0x01])))
