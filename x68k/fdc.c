@@ -78,6 +78,7 @@ typedef struct {
 	int st0;
 	int st1;
 	int st2;
+	int sipend;
 	uint8_t RspBuf[10];
 	uint8_t PrmBuf[10];
 	uint8_t DataBuf[0x8000];
@@ -106,6 +107,7 @@ int FDC_StateAction(StateMem *sm, int load, int data_only)
 		SFVAR(fdc.st0),
 		SFVAR(fdc.st1),
 		SFVAR(fdc.st2),
+		SFVAR(fdc.sipend),
 
 		SFARRAY(fdc.RspBuf, 10),
 		SFARRAY(fdc.PrmBuf, 10),
@@ -291,6 +293,7 @@ static void FDC_ExecCmd(void)
 		if ( fdc.st0&0x40 ) FDC_EPhaseEnd();
 		break;
 	case 7:		/* Recalibrate */
+		fdc.sipend = 1;
 		fdc.st0 = prm1->us&7;
 		fdc.cyl = 0;
 		if ( (!FDD_IsReady(fdc.drv))&&(!fdc.ready) ) {
@@ -303,9 +306,19 @@ static void FDC_ExecCmd(void)
 		FDC_SetInt();
 		break;
 	case 8:		/* SenseIntStatus */
-		rsp->st0 = fdc.st0;
-		rsp->st1 = fdc.cyl;
-		fdc.st0 = 0x80;
+		/* Only Seek/Recalibrate leave an interrupt status pending.   */
+		/* Otherwise report 'invalid' (0x80) instead of the stale ST0  */
+		/* of the previous command, which IOCS/9SCDRV would store as   */
+		/* part of a ReadID result.                                    */
+		if ( fdc.sipend ) {
+			rsp->st0 = fdc.st0;
+			rsp->st1 = fdc.cyl;
+			fdc.st0 = 0x80;
+			fdc.sipend = 0;
+		} else {
+			rsp->st0 = 0x80;
+			rsp->st1 = fdc.cyl;
+		}
 		break;
 	case 10:	/* ReadID */
 		memset(&id, 0, sizeof(FDCID));
@@ -349,6 +362,7 @@ static void FDC_ExecCmd(void)
 		if ( fdc.st0&0x40 ) FDC_EPhaseEnd();
 		break;
 	case 15:	/* Seek */
+		fdc.sipend = 1;
 		fdc.st0 = prm1->us&0x07;
 		if ( FDD_IsReady(fdc.drv) ) {
 			fdc.cyl = prm1->n;
