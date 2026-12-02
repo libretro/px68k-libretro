@@ -88,6 +88,22 @@ int DIM_SetFD(int drv, char* filename)
 	if ( file_lread(fp, DIMImg[drv], sizeof(DIM_HEADER))!=sizeof(DIM_HEADER) ) goto dim_set_error;
 	dh = (DIM_HEADER*)DIMImg[drv];
 	if ( dh->type>9 ) goto dim_set_error;
+	{
+		/* Some DIM files carry a wrong type byte (e.g. 2HC for a 9x1024 disk).
+		 * If the data size does not match the track flags for the declared
+		 * type, pick the first type whose size does match. */
+		long dsize, ntrk = 0;
+		int t;
+		file_seek(fp, 0, FSEEK_END);
+		dsize = (long)file_tell(fp) - (long)sizeof(DIM_HEADER);
+		file_seek(fp, (long)sizeof(DIM_HEADER), FSEEK_SET);
+		for (i=0; i<170; i++) if ( dh->trkflag[i] ) ntrk++;
+		if ( SctLength[dh->type]==0 || dsize!=ntrk*SctLength[dh->type] ) {
+			for (t=0; t<10; t++) {
+				if ( SctLength[t] && dsize==ntrk*SctLength[t] ) { dh->type = (uint8_t)t; break; }
+			}
+		}
+	}
 	len = SctLength[dh->type];
 	if ( !len ) goto dim_set_error;
 	p = DIMImg[drv]+sizeof(DIM_HEADER);
