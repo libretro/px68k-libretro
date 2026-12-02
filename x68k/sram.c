@@ -33,8 +33,14 @@ void SRAM_VirusCheck(void)
 	if ( (cpu_readmem24_dword(0xed3f60)==0x60000002)
 	   &&(cpu_readmem24_dword(0xed0010)==0x00ed3f60) )
 	{
-		SRAM_Cleanup();
-		SRAM_Init();
+		int i;
+
+		/* A boot-sector virus (Genocide) is resident in SRAM: wipe the SRAM
+		 * so that the IPL rebuilds the default settings.
+		 * The previous SRAM_Cleanup(); SRAM_Init(); only saved the infected
+		 * SRAM and read it back, so nothing was removed. */
+		for (i=0; i<0x4000; i++)
+			SRAM[i] = 0xFF;
 	}
 }
 
