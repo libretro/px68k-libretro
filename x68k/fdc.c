@@ -280,9 +280,9 @@ static void FDC_ExecCmd(void)
 				} else {
 					fdc.bufnum = (prm0->n)?(128<<prm0->n):(prm0->dtl);
 					if ( (fdc.cmd!=6)&&(fdc.cmd!=12) ) fdc.wexec = 1;
-					/* AMS II (Twinkle Soft) copy-protection check: IOCS $4C (Read Deleted Data) on
-					 * C0/H1/R4 must not report CM. DIM/XDF images carry no DDAM info, so never
-					 * flag CM for command 12 (TEST PATCH). */
+					/* AMS II (Twinkle Soft): IOCS $4C (Read Deleted Data) on C0/H1/R4
+					 * must not report CM. DIM/XDF images carry no DDAM info, so never
+					 * flag CM for command 12. */
 					if ( (ret&2)&&(fdc.cmd!=12) ) fdc.st2 |= 0x40;
 					if ( ret&0x1c ) fdc.st0 |= 0x40;
 					if ( ret&0x0c )	fdc.st1 |= 0x20;
