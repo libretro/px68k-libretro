@@ -467,6 +467,7 @@ void FASTCALL DMA_Write(uint32_t adr, uint8_t data)
 int FASTCALL DMA_Exec(int ch)
 {
 	uint32_t *src, *dst;
+	int units = 0;
 
 	if ( DMA[ch].OCR&0x80 ) {		/* Device->Memory */
 		src = &DMA[ch].DAR;
@@ -618,7 +619,8 @@ int FASTCALL DMA_Exec(int ch)
 				DMAINT(ch)
 			}
 		}
-		if ( (DMA[ch].OCR&3)!=1 ) break;
+		/* limited-rate: allow a burst of units per call (was 1 per scanline) */
+		if ( (DMA[ch].OCR&3)!=1 ) { if ( ++units >= 16 ) break; }
 	}
 	return 0;
 }
