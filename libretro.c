@@ -1195,7 +1195,7 @@ static int retro_load_game_internal(const char *argv)
          /* handle relative paths, append content dir if needed */
          for (i = 1; i < ARGUC; i++)
          {
-            if (!is_path_absolute(ARGUV[i]))
+            if (ARGUV[i][0] != '-' && !is_path_absolute(ARGUV[i]))
             {
                char tmp[2048] = { 0 };
                strcpy(tmp, ARGUV[i]);
