@@ -87,6 +87,41 @@ typedef struct {
 
 static FDC fdc;
 
+/*
+ *   Floppy timing model
+ *
+ *   The controller itself executes commands instantly.  To make the time a
+ *   floppy operation takes independent of the CPU Speed option, completion
+ *   is held back by a delay counted in hardware clock units (10 MHz, the very
+ *   same units MFP_Timer() receives, so it is not scaled by the CPU speed).
+ *   The disk is modelled as a 360 rpm 2HD medium that keeps turning; a
+ *   sector can only be read once it has passed under the head.
+ *   'speed' divides every delay (the disk "turns" faster): 0 = no timing at
+ *   all (legacy behaviour), 1 = real, 2/4/8 = accelerated.
+ */
+#define FDC_TICKS_PER_MS  10000      /* 10 MHz hardware clock units */
+#define FDC_REV_TICKS     1666667    /* one revolution at 360 rpm */
+#define FDC_RAW_BYTES     10416      /* raw MFM bytes per revolution at 500 kbps */
+#define FDC_SECT_OVERHEAD 280        /* ID field, gaps and sync per sector */
+#define FDC_SETTLE_MS     15         /* head settling time after a seek */
+
+enum { FDCD_NONE = 0, FDCD_DATA = 1, FDCD_SEEKINT = 2, FDCD_IDINT = 3 };
+
+typedef struct {
+	int      speed;    /* 0: instant (no timing), else divisor 1/2/4/8 */
+	int      delay;    /* remaining ticks of the operation in progress */
+	int      kind;     /* FDCD_* */
+	int      si_st0;   /* ST0 reported when a pending seek completes */
+	int      srt;      /* step rate in ms, from the Specify command */
+	uint32_t now;      /* free running hardware tick counter */
+	int      seekdrv;  /* drive that is seeking (MSR busy bit) */
+	int      last_trk; /* track and sector of the previous read, to */
+	int      last_r;   /*   tell a sequential continuation from a  */
+	uint32_t last_end; /*   new access (which waits for the sector) */
+} FDCT;
+
+static FDCT fdct = { 1, 0, 0, 0, 3, 0, 0, -1, 0, 0 };
+
 int FDC_StateAction(StateMem *sm, int load, int data_only)
 {
 	SFORMAT StateRegs[] = 
@@ -117,7 +152,29 @@ int FDC_StateAction(StateMem *sm, int load, int data_only)
 		SFEND
 	};
 
+	SFORMAT TimingRegs[] =
+	{
+		SFVAR(fdct.delay),
+		SFVAR(fdct.kind),
+		SFVAR(fdct.si_st0),
+		SFVAR(fdct.srt),
+		SFVAR(fdct.now),
+		SFVAR(fdct.seekdrv),
+		SFVAR(fdct.last_trk),
+		SFVAR(fdct.last_r),
+		SFVAR(fdct.last_end),
+
+		SFEND
+	};
+
 	int ret = PX68KSS_StateAction(sm, load, data_only, StateRegs, "X68K_FDC", false);
+
+	/* Added later: states written before it simply carry no timing section. */
+	if ( load ) {
+		fdct.delay = 0;
+		fdct.kind  = FDCD_NONE;
+	}
+	ret &= PX68KSS_StateAction(sm, load, data_only, TimingRegs, "X68K_FDCT", true);
 
 	return ret;
 }
@@ -140,6 +197,15 @@ uint32_t FASTCALL FDC_Int(uint8_t irq)
 void FDC_Init(void)
 {
 	memset(&fdc, 0, sizeof(FDC));
+	fdct.delay  = 0;
+	fdct.kind   = FDCD_NONE;
+	fdct.si_st0 = 0;
+	fdct.srt    = 3;
+	fdct.now    = 0;
+	fdct.seekdrv  = 0;
+	fdct.last_trk = -1;
+	fdct.last_r   = 0;
+	fdct.last_end = 0;
 }
 
 
@@ -153,6 +219,111 @@ static void FDC_SetInt(void)
 {
 	IOC_IntStat |= 0x80;
 	if ( IOC_IntStat&4 ) IRQH_Int(1, &FDC_Int);
+}
+
+
+void FDC_SetSpeed(int speed)
+{
+	fdct.speed = (speed > 0) ? speed : 0;
+}
+
+
+/* Operation in progress that keeps the data register unavailable. */
+static int FDC_DataBusy(void)
+{
+	return ((fdct.delay > 0) && (fdct.kind == FDCD_DATA)) ? 1 : 0;
+}
+
+
+/* The delayed part of a Seek / Recalibrate / ReadID has elapsed. */
+static void FDC_Expire(void)
+{
+	int kind = fdct.kind;
+	fdct.delay = 0;
+	fdct.kind  = FDCD_NONE;
+	if ( kind == FDCD_SEEKINT ) {
+		fdc.sipend = 1;
+		fdc.st0    = fdct.si_st0;
+		FDC_SetInt();
+	} else if ( kind == FDCD_IDINT ) {
+		FDC_SetInt();
+	}
+}
+
+
+/* Advance the model by 'ticks' hardware clock units. */
+void FDC_Tick(int ticks)
+{
+	fdct.now += (uint32_t)ticks;
+	if ( fdct.delay > 0 ) {
+		fdct.delay -= ticks;
+		if ( fdct.delay <= 0 ) FDC_Expire();
+	}
+}
+
+
+static int FDC_ScaleTicks(double ticks)
+{
+	double t = ticks / (double)fdct.speed;
+	return (t < 1.0) ? 1 : (int)t;
+}
+
+
+/* Time until sector r (size code n) has completely passed under the head. */
+static int FDC_SectorTicks(int trk, int r, int n)
+{
+	double rev   = (double)FDC_REV_TICKS / (double)fdct.speed;
+	double sect  = rev * (double)((128 << n) + FDC_SECT_OVERHEAD) / (double)FDC_RAW_BYTES;
+	double start = (double)((r > 0) ? (r - 1) : 0) * sect;
+	double pos;
+	double wait;
+	int    q;
+	int    ticks;
+
+	q     = (int)(start / rev);
+	start = start - (double)q * rev;
+	q     = (int)((double)fdct.now / rev);
+	pos   = (double)fdct.now - (double)q * rev;
+	wait  = (start >= pos) ? (start - pos) : (rev - pos + start);
+
+	/* The sector right after the one just read, asked for promptly, is
+	 * simply the next one passing under the head: a real controller keeps
+	 * streaming a track, so no revolution is lost to command latency. */
+	if ( (trk == fdct.last_trk) && (r == fdct.last_r + 1)
+	  && ((double)(fdct.now - fdct.last_end) <= sect) )
+		wait = 0.0;
+
+	ticks = (int)(wait + sect) + 1;
+	fdct.last_trk = trk;
+	fdct.last_r   = r;
+	fdct.last_end = fdct.now + (uint32_t)ticks;
+	return ticks;
+}
+
+
+static int FDC_SeekTicks(int from, int to)
+{
+	int steps = (to > from) ? (to - from) : (from - to);
+	double ms = (double)steps * (double)fdct.srt;
+	if ( steps ) ms += (double)FDC_SETTLE_MS;
+	else ms = 1.0;
+	return FDC_ScaleTicks(ms * (double)FDC_TICKS_PER_MS);
+}
+
+
+/* Seek / Recalibrate finished from the controller's point of view. */
+static void FDC_SeekDone(int ticks)
+{
+	if ( fdct.speed && (ticks > 0) ) {
+		fdct.si_st0  = fdc.st0;
+		fdct.seekdrv = fdc.drv & 3;
+		fdc.sipend   = 0;
+		fdct.kind   = FDCD_SEEKINT;
+		fdct.delay  = ticks;
+	} else {
+		fdc.sipend = 1;
+		FDC_SetInt();
+	}
 }
 
 
@@ -180,7 +351,7 @@ static void FDC_EPhaseEnd(void)
 
 int FDC_IsDataReady(void)
 {
-	return ((fdc.bufnum)?1:0);
+	return ((fdc.bufnum)&&(!FDC_DataBusy()))?1:0;
 }
 
 
@@ -193,7 +364,12 @@ static void FDC_ExecCmd(void)
 	FDCRSP* rsp   = (FDCRSP*)fdc.RspBuf;
 	FDCID id;
 	int ret;
+	int tk;
 
+	/* A new command overrides a seek / ReadID that is still being timed
+	 * (Sense Interrupt/Device Status may poll while it runs). */
+	if ( (fdct.delay > 0) && (fdct.kind >= FDCD_SEEKINT) && (fdc.cmd != 8) && (fdc.cmd != 4) )
+		FDC_Expire();
 
 	switch ( fdc.cmd ) {
 	case 2:		/* ReadDiagnostic */
@@ -227,7 +403,8 @@ static void FDC_ExecCmd(void)
 		if ( fdc.st0&0x40 ) FDC_EPhaseEnd();
 		break;
 	case 3:		/* Specify */
-		/* Nothing to do */
+		/* Step rate (8 MHz clock): (16 - SRT) ms */
+		fdct.srt = 16 - ((fdc.PrmBuf[1] >> 4) & 15);
 		break;
 	case 4:		/* SenseDeviceStatus */
 		fdc.st0 = prm1->us&7;
@@ -294,9 +471,13 @@ static void FDC_ExecCmd(void)
 			fdc.st0 |= 0x48;
 		}
 		if ( fdc.st0&0x40 ) FDC_EPhaseEnd();
+		else if ( fdct.speed && fdc.bufnum && ((fdc.cmd==6)||(fdc.cmd==12)) ) {
+			fdct.kind  = FDCD_DATA;
+			fdct.delay = FDC_SectorTicks((fdc.cyl<<1)+HD(prm0), prm0->r, prm0->n);
+		}
 		break;
 	case 7:		/* Recalibrate */
-		fdc.sipend = 1;
+		tk = fdc.cyl;
 		fdc.st0 = prm1->us&7;
 		fdc.cyl = 0;
 		if ( (!FDD_IsReady(fdc.drv))&&(!fdc.ready) ) {
@@ -306,7 +487,7 @@ static void FDC_ExecCmd(void)
 		} else {
 			fdc.st0 |= 0x50;		/* no drive */
 		}
-		FDC_SetInt();
+		FDC_SeekDone(((fdc.st0&0x48)==0) ? FDC_SeekTicks(tk, 0) : 0);
 		break;
 	case 8:		/* SenseIntStatus */
 		/* Only Seek/Recalibrate leave an interrupt status pending.   */
@@ -349,7 +530,12 @@ static void FDC_ExecCmd(void)
 		rsp->st0 = fdc.st0;
 		rsp->st1 = fdc.st1;
 		rsp->st2 = fdc.st2;
-		FDC_SetInt();
+		if ( fdct.speed && ((fdc.st0&0x48)==0) ) {
+			fdct.kind  = FDCD_IDINT;
+			fdct.delay = FDC_ScaleTicks((double)FDC_REV_TICKS / 16.0);
+		} else {
+			FDC_SetInt();
+		}
 		break;
 	case 13:	/* WriteID */
 		fdc.st0 = prm1->us&7;
@@ -365,7 +551,7 @@ static void FDC_ExecCmd(void)
 		if ( fdc.st0&0x40 ) FDC_EPhaseEnd();
 		break;
 	case 15:	/* Seek */
-		fdc.sipend = 1;
+		tk = fdc.cyl;
 		fdc.st0 = prm1->us&0x07;
 		if ( FDD_IsReady(fdc.drv) ) {
 			fdc.cyl = prm1->n;
@@ -373,7 +559,7 @@ static void FDC_ExecCmd(void)
 		} else {
 			fdc.st0 |= 0x48;
 		}
-		FDC_SetInt();
+		FDC_SeekDone(((fdc.st0&0x48)==0) ? FDC_SeekTicks(tk, fdc.cyl) : 0);
 		break;
 	}
 }
@@ -487,8 +673,13 @@ uint8_t FASTCALL FDC_Read(uint32_t adr)
 		ret |= ((fdc.rdnum)&&(!fdc.wexec))?0x40:0;
 		ret |= ((fdc.wrnum)||(fdc.rdnum))?0x10:0;
 		ret &= ((fdc.rdnum==1)&&(fdc.cmd==8))?0xaf:0xff;
+		if ( FDC_DataBusy() ) ret = 0x10;	/* executing: busy, no RQM */
+		else if ( (fdct.delay > 0) && (fdct.kind == FDCD_SEEKINT) )
+			ret |= (1 << fdct.seekdrv);	/* DnB: drive n is seeking */
 	} else if ( adr==0xe94003 ) {           /* Read data */
-		if ( fdc.bufnum ) {
+		if ( FDC_DataBusy() ) {
+			/* sector has not passed under the head yet */
+		} else if ( fdc.bufnum ) {
 			ret = fdc.DataBuf[fdc.rdptr++];
 			if ( fdc.rdptr>=fdc.bufnum ) {
 				fdc.rdptr = 0;

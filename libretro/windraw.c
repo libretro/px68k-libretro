@@ -368,6 +368,16 @@ static INLINE void WinDraw_DrawBGLineTR(int opaq)
 				_DBL_TR_SUB3()                     \
 				ScrBuf##SUFFIX[adr] = (uint16_t)v; \
 			}                                      \
+			else if (w != 0)                       \
+			{                                      \
+				/* No BG/sprite pixel here: the special-priority */ \
+				/* GRP pixel is still half-toned over what has   */ \
+				/* already been drawn behind it (Galseed II,     */ \
+				/* stage 5 flames). */               \
+				v = ScrBuf##SUFFIX[adr];           \
+				_DBL_TR_SUB3()                     \
+				ScrBuf##SUFFIX[adr] = (uint16_t)v; \
+			}                                      \
 		}                                          \
 	}
 

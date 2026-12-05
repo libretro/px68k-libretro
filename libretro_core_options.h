@@ -308,7 +308,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "px68k_cpuspeed",
       "CPU Speed",
       NULL,
-      "Configure the CPU speed. Can be used to slow down games that run too fast or to speed up floppy loading times.",
+      "Configure the CPU speed. Different models had different speeds. Set it to 10Mhz to slow down games that run too fast.",
       NULL,
       "system",
       {
@@ -1251,6 +1251,23 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL,               NULL },
       },
       "Off"
+   },
+   {
+      "px68k_floppy_speed",
+      "Floppy Speed",
+      NULL,
+      "Time floppy seeks and sector reads in real time, independent of the CPU Speed option, so the order and duration of loading events stay what a game expects. '1x (Real)' behaves like a real 360 rpm drive; 2x, 4x and 8x load faster while keeping that structure. 'Instant' is the legacy behaviour in which loading time only depends on the CPU speed (high CPU speeds can then break games that rely on loading being slow).",
+      NULL,
+      "media",
+      {
+         { "1x (Real)", NULL },
+         { "2x",        NULL },
+         { "4x",        NULL },
+         { "8x",        NULL },
+         { "Instant",   NULL },
+         { NULL,        NULL },
+      },
+      "1x (Real)"
    },
    {
       "px68k_disk_drive",
