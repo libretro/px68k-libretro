@@ -2254,6 +2254,25 @@ static void update_variables(int running)
          Config.clockmhz = 100;
    }
 
+   var.key = "px68k_floppy_speed";
+   var.value = NULL;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+   {
+      if (strcmp(var.value, "Instant") == 0)
+         FDC_SetSpeed(0);
+      else if (strcmp(var.value, "2x") == 0)
+         FDC_SetSpeed(2);
+      else if (strcmp(var.value, "4x") == 0)
+         FDC_SetSpeed(4);
+      else if (strcmp(var.value, "8x") == 0)
+         FDC_SetSpeed(8);
+      else
+         FDC_SetSpeed(1);
+   }
+   else
+      FDC_SetSpeed(1);
+
    var.key = "px68k_bg_wait";
    var.value = NULL;
 
@@ -3507,6 +3526,7 @@ static void WinX68k_Exec(void)
       }
 
       MFP_Timer(usedclk);
+      FDC_Tick(usedclk);
       RTC_Timer(usedclk);
       DMA_Exec(0);
       DMA_Exec(1);
