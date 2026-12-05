@@ -308,7 +308,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "px68k_cpuspeed",
       "CPU Speed",
       NULL,
-      "Configure the CPU speed. Can be used to slow down games that run too fast or to speed up the software part of loading. How long the floppy drive itself takes is set by the Floppy Speed option in the Media category.",
+      "Configure the CPU speed. Different models had different speeds. Set it to 10Mhz to slow down games that run too fast.",
       NULL,
       "system",
       {
