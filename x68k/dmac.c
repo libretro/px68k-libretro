@@ -619,8 +619,12 @@ int FASTCALL DMA_Exec(int ch)
 				DMAINT(ch)
 			}
 		}
-		/* limited-rate: allow a burst of units per call (was 1 per scanline) */
-		if ( (DMA[ch].OCR&3)!=1 ) { if ( ++units >= 16 ) break; }
+		/* limited-rate: allow a burst of units per call (was 1 per scanline).
+		 * ADPCM (ch 3) is paced by ADPCM_PreUpdate()/ADPCM_Update() at the
+		 * chip's own sample clock, so it stays at one byte per call like the
+		 * chip's DREQ. Bursting it hands the CPU no time to service the
+		 * block-end interrupt of continue-mode streams (Be-Rain). */
+		if ( (DMA[ch].OCR&3)!=1 ) { if ( ++units >= ((ch==3)?1:16) ) break; }
 	}
 	return 0;
 }
