@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+/* Size of the emulated screen buffer: large enough for the 1024x848
+ * high resolution mode (IOCS _CRTMOD 18). */
+#define SCRBUF_STRIDE 1024
+#define SCRBUF_HEIGHT 1024
+/* Row pitch, in pixels, of the buffer currently given to the frontend
+ * (game screen: SCRBUF_STRIDE, menu: 800). */
+extern uint32_t video_pitch_pixels;
+
 extern uint16_t WinDraw_Pal16B, WinDraw_Pal16R, WinDraw_Pal16G;
 
 void WinDraw_Init(void);

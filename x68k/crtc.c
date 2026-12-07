@@ -307,12 +307,15 @@ static void CRTC_ScreenChanged(void)
 {
    static int last_vidmode = -1;
 
-	if ((CRTC_Regs[0x29] & 0x14) == 0x10)
+	if ((CRTC_Regs[0x29] & 0x1c) == 0x10)
 	{
 		TextDotY /= 2;
 		CRTC_VStep = 1;
 	}
-	else if ((CRTC_Regs[0x29] & 0x14) == 0x04)
+	/* 15kHz interlace (HF=0, VD bit 2), or 24/31kHz interlace (HF=1, VD=2:
+	 * IOCS mode 18, 1024x848, e.g. Hextris) */
+	else if (((CRTC_Regs[0x29] & 0x14) == 0x04) ||
+	         ((CRTC_Regs[0x29] & 0x1c) == 0x18))
 	{
 		TextDotY *= 2;
 		CRTC_VStep = 4;

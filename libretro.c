@@ -195,8 +195,8 @@ static uint16_t osd_video_buffer[800 * 512];
  * aspect ratio chosen by the "Aspect Ratio" option / CRTC timing. */
 static void px68k_fill_geometry(struct retro_game_geometry *g)
 {
-   g->max_width  = 800;
-   g->max_height = 600;
+   g->max_width  = SCRBUF_STRIDE;
+   g->max_height = SCRBUF_HEIGHT;
    if (osd_video_geometry_active)
    {
       g->base_width   = OSD_VIDEO_WIDTH;
@@ -3944,6 +3944,6 @@ void retro_run(void)
       if (osd_visible)
          video_cb(osd_video_buffer, OSD_VIDEO_WIDTH, OSD_VIDEO_HEIGHT, 800 << 1);
       else
-         video_cb(videoBuffer, retrow, retroh, 800 << 1);
+         video_cb(videoBuffer, retrow, retroh, video_pitch_pixels << 1);
    }
 }

@@ -13,10 +13,10 @@
 #include	<string.h>
 
 uint8_t	GVRAM[0x80000];
-uint16_t	Grp_LineBuf[1024];
-uint16_t	Grp_LineBufSP[1024];		/* Special priority/semi-transparent buffer */
-uint16_t	Grp_LineBufSP2[1024];		/* Buffer for semi-transparent base plane (stores non-semi-transparent bits) */
-static uint16_t	Grp_LineBufSP_Tr[1024];
+uint16_t	Grp_LineBuf[1024+64];
+uint16_t	Grp_LineBufSP[1024+64];		/* Special priority/semi-transparent buffer */
+uint16_t	Grp_LineBufSP2[1024+64];		/* Buffer for semi-transparent base plane (stores non-semi-transparent bits) */
+static uint16_t	Grp_LineBufSP_Tr[1024+64];
 static uint16_t	Pal16Adr[256];			/* Buffer for semi-transparent base plane (stores non-semi-transparent bits) */
 
 int GVRAM_StateAction(StateMem *sm, int load, int data_only)
