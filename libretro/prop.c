@@ -51,8 +51,9 @@ static void LoadDefaults(void)
 	Config.MenuFontSize = 0; /* start with default normal menu size */
 	Config.FrameRate = 1;
 	filepath[0] = 0;
-	Config.OPM_VOL = 12;
-	Config.PCM_VOL = 15;
+	Config.OPM_VOL = 100;
+	Config.PCM_VOL = 100;
+	Config.OPM_LPF = 0;
 	Config.MCR_VOL = 13;
 	Config.BufferSize = 50;
 	Config.WindowFDDStat = 1;

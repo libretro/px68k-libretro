@@ -1487,8 +1487,8 @@ static int pmain(int argc, char *argv[])
    MIDI_SetMimpiMap(Config.ToneMapFile);	/* ToneMap file usage */
    MIDI_EnableMimpiDef(Config.ToneMap);
 
-   ADPCM_SetVolume((uint8_t)Config.PCM_VOL);
-   OPM_SetVolume((uint8_t)Config.OPM_VOL);
+   ADPCM_SetVolume(Config.PCM_VOL);
+   OPM_SetVolume(Config.OPM_VOL);
 #ifndef	NO_MERCURY
    Mcry_SetVolume((uint8_t)Config.MCR_VOL);
 #endif
@@ -2333,7 +2333,7 @@ static void update_variables(int running)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
       Config.Sound_LPF = strcmp(var.value, "disabled") != 0;
 
-   var.key    = "px68k_adpcm_vol";
+   var.key    = "px68k_adpcm_volume";
    var.value  = NULL;
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2342,11 +2342,16 @@ static void update_variables(int running)
       if (snd_opt != Config.PCM_VOL)
       {
          Config.PCM_VOL = snd_opt;
-         ADPCM_SetVolume((uint8_t)Config.PCM_VOL);
+         ADPCM_SetVolume(Config.PCM_VOL);
       }
    }
 
-   var.key    = "px68k_opm_vol";
+   var.key    = "px68k_opm_lpf";
+   var.value  = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      Config.OPM_LPF = atoi(var.value);   /* "disabled" gives 0 */
+
+   var.key    = "px68k_opm_volume";
    var.value  = NULL;
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2355,7 +2360,7 @@ static void update_variables(int running)
       if (snd_opt != Config.OPM_VOL)
       {
          Config.OPM_VOL = snd_opt;
-         OPM_SetVolume((uint8_t)Config.OPM_VOL);
+         OPM_SetVolume(Config.OPM_VOL);
       }
    }
 

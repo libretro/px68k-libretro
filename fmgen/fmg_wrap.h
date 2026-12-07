@@ -10,7 +10,7 @@ void OPM_Update(int32_t *buffer, int length, uint8_t *pbsp, uint8_t *pbep);
 void FASTCALL OPM_Write(uint32_t r, uint8_t v);
 uint8_t FASTCALL OPM_Read(void);
 void FASTCALL OPM_Timer(uint32_t step);
-void OPM_SetVolume(uint8_t vol);
+void OPM_SetVolume(int percent);
 int OPM_StateAction(StateMem *sm, int load, int data_only);
 
 int M288_Init(int clock, const char* path);

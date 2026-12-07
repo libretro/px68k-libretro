@@ -85,7 +85,14 @@ static MyOPM* opm = NULL;
 int OPM_StateAction(StateMem *sm, int load, int data_only)
 {
 	if (opm)
-		return opm->StateAction(sm, load, data_only);
+	{
+		int ret = opm->StateAction(sm, load, data_only);
+
+		/* Volume is a frontend setting, not emulated state. */
+		if (load && ret)
+			opm->SetGain(Config.OPM_VOL);
+		return ret;
+	}
 
 	return 1;
 }
@@ -140,10 +147,10 @@ void FASTCALL OPM_Timer(uint32_t step)
 }
 
 
-void OPM_SetVolume(uint8_t vol)
+/* Linear percent: 100 is the native level of the FM engine, more boosts. */
+void OPM_SetVolume(int percent)
 {
-	int v = (vol)?((16-vol)*4):192;		// このくらいかなぁ
-	if ( opm ) opm->SetVolume(-v);
+	if ( opm ) opm->SetGain(percent);
 }
 
 

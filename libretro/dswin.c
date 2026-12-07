@@ -24,6 +24,7 @@
  */
 
 #include        <stdint.h>
+#include        <math.h>
 #include	"common.h"
 #include	"dswin.h"
 #include	"prop.h"
@@ -38,6 +39,39 @@ static uint8_t pcmbuffer[PCMBUF_SIZE];
 #define PCM_CAPACITY (PCMBUF_SIZE / 4)
 /* ADPCM and OPM accumulate here before a single 16-bit conversion. */
 static int32_t mixbuffer[PCM_CAPACITY * 2];
+static int32_t opmbuffer[PCM_CAPACITY * 2];
+
+/* Optional low-pass filter on the OPM output only: second order Butterworth
+ * (12 dB per octave) with the cutoff chosen by the px68k_opm_lpf option. */
+static int    opm_lpf_hz = 0;
+static double opm_lpf_b0, opm_lpf_b1, opm_lpf_b2, opm_lpf_a1, opm_lpf_a2;
+static double opm_lpf_z[2][2];
+
+static void opm_lpf_setup(int hz)
+{
+   double k, norm;
+
+   opm_lpf_hz = hz;
+   memset(opm_lpf_z, 0, sizeof(opm_lpf_z));
+   if (hz <= 0)
+      return;
+   k          = tan(3.14159265358979323846 * (double)hz / 44100.0);
+   norm       = 1.0 / (1.0 + 1.41421356237309505 * k + k * k);
+   opm_lpf_b0 = k * k * norm;
+   opm_lpf_b1 = 2.0 * opm_lpf_b0;
+   opm_lpf_b2 = opm_lpf_b0;
+   opm_lpf_a1 = 2.0 * (k * k - 1.0) * norm;
+   opm_lpf_a2 = (1.0 - 1.41421356237309505 * k + k * k) * norm;
+}
+
+static int32_t opm_lpf_run(int ch, int32_t x)
+{
+   double y = opm_lpf_b0 * (double)x + opm_lpf_z[ch][0];
+
+   opm_lpf_z[ch][0] = opm_lpf_b1 * (double)x - opm_lpf_a1 * y + opm_lpf_z[ch][1];
+   opm_lpf_z[ch][1] = opm_lpf_b2 * (double)x - opm_lpf_a2 * y;
+   return (int32_t)(y < 0.0 ? y - 0.5 : y + 0.5);
+}
 static int pcm_read = 0, pcm_write = 0, pcm_count = 0;
 static int32_t snd_precounter = 0;
 
@@ -83,20 +117,23 @@ int dswin_StateAction(StateMem *sm, int load, int data_only)
    int ret = PX68KSS_StateAction(sm, load, data_only, StateRegs,
                                  "X68K_DSND", false);
    if (load && ret)
+   {
       audio_buffer_reset();
+      opm_lpf_setup(Config.OPM_LPF);
+   }
    return ret;
 }
 
 void DSound_Play(void)
 {
-	ADPCM_SetVolume((uint8_t)Config.PCM_VOL);
-	OPM_SetVolume((uint8_t)Config.OPM_VOL);	
+	ADPCM_SetVolume(Config.PCM_VOL);
+	OPM_SetVolume(Config.OPM_VOL);
 }
 
 void DSound_Stop(void)
 {
 	ADPCM_SetVolume(0);
-	OPM_SetVolume(0);	
+	OPM_SetVolume(0);
 }
 
 /* The synthesizers accept a wrapping buffer. Never hand them more than
@@ -126,7 +163,20 @@ static void sound_send(int length)
          uint8_t *mix_end = (uint8_t *)(mixbuffer + PCM_CAPACITY * 2);
          memset(mixbuffer, 0, (size_t)n * 2 * sizeof(mixbuffer[0]));
          ADPCM_Update(mixbuffer, (size_t)n, mix_start, mix_end);
-         OPM_Update(mixbuffer, n, mix_start, mix_end);
+         if (Config.OPM_LPF != opm_lpf_hz)
+            opm_lpf_setup(Config.OPM_LPF);
+         if (opm_lpf_hz > 0)
+         {
+            uint8_t *opm_start = (uint8_t *)opmbuffer;
+            uint8_t *opm_end   = (uint8_t *)(opmbuffer + PCM_CAPACITY * 2);
+
+            memset(opmbuffer, 0, (size_t)n * 2 * sizeof(opmbuffer[0]));
+            OPM_Update(opmbuffer, n, opm_start, opm_end);
+            for (i = 0; i < n * 2; i++)
+               mixbuffer[i] += opm_lpf_run(i & 1, opmbuffer[i]);
+         }
+         else
+            OPM_Update(mixbuffer, n, mix_start, mix_end);
          for (i = 0; i < n * 2; i++)
          {
             out[i] = audio_soft_limit(mixbuffer[i]);

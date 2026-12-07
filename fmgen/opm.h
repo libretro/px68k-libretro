@@ -32,6 +32,7 @@ namespace FM
 		void 	Mix(int32_t* buffer, int nsamples, uint8_t* pbsp, uint8_t* pbep);
 		
 		void	SetVolume(int db);
+		void	SetGain(int percent);
 		void	SetChannelMask(uint32_t mask);
 
 		int		StateAction(StateMem *sm, int load, int data_only);
