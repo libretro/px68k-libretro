@@ -91,7 +91,18 @@ void FASTCALL PIA_Write(uint32_t adr, uint8_t data)
 uint8_t FASTCALL PIA_Read(uint32_t adr)
 {
 	if ( adr==0xe9a001 )
-		return Joystick_Read(0);
+	{
+		uint8_t data = Joystick_Read(0);
+
+		/* Port C bits 7 and 6 pull the port 1 trigger lines low (PC7 -> bit 6,
+		 * PC6 -> bit 5), whatever the pad type. The Fellow multitap driver
+		 * (mtdrv.x) probes with PC7 and waits for bit 6 to follow it. */
+		if ( pia.PortC & 0x80 )
+			data &= (uint8_t)~0x40;
+		if ( pia.PortC & 0x40 )
+			data &= (uint8_t)~0x20;
+		return data;
+	}
 	if ( adr==0xe9a003 )
 		return Joystick_Read(1);
 	if ( adr==0xe9a005 )
