@@ -9,6 +9,7 @@ typedef struct
 	uint32_t BufferSize;
 	int OPM_VOL;
 	int PCM_VOL;
+	int OPM_LPF; /* cutoff in Hz of the OPM low-pass filter, 0 = off */
 	int MCR_VOL;
 	int WindowFDDStat;
 	int MIDI_SW;

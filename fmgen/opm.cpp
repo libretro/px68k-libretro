@@ -177,6 +177,26 @@ void OPM::SetVolume(int db)
 }
 
 // ---------------------------------------------------------------------------
+//	Volume in percent.  100 is the default level and corresponds to 0.4 of the
+//	native level of the engine (fmvolume 16384).  Up to 100 the gain is linear,
+//	from 100 to 200 it rises evenly in dB up to 2.5 times the native level.
+//
+void OPM::SetGain(int percent)
+{
+	double gain;
+
+	if (percent < 0)
+		percent = 0;
+	if (percent > 200)
+		percent = 200;
+	if (percent <= 100)
+		gain = 0.4 * percent / 100.0;
+	else
+		gain = 0.4 * pow(2.5 / 0.4, (percent - 100) / 100.0);
+	fmvolume = (int)(gain * 16384.0 + 0.5);
+}
+
+// ---------------------------------------------------------------------------
 //	ステータスフラグ設定
 //
 void OPM::SetStatus(uint32_t bits)

@@ -11,8 +11,6 @@
 #include "dmac.h"
 
 #define ADPCM_BufSize      96000
-#define ADPCMMAX           2047
-#define ADPCMMIN          -2048
 #define FM_IPSCALE         256L
 
 #define INTERPOLATE(y, x)	\
@@ -20,7 +18,9 @@
 	+ 3 * (y[0]-2*y[1]+y[2])) * x + FM_IPSCALE/2) / FM_IPSCALE \
 	- 2*y[0]-3*y[1]+6*y[2]-y[3]) * x + 3*FM_IPSCALE) / (6*FM_IPSCALE) + y[1])
 
-static int ADPCM_VolumeShift = 16;
+/* Output gain in Q8 on top of the x16 that maps the 12-bit DAC range to 16
+ * bits: 4096 is the unscaled output, set by ADPCM_SetVolume(). */
+static int ADPCM_VolumeGain = 3277;   /* 100%: 0.8 of the unscaled output */
 static const int32_t index_shift[8] = {
 	-1, -1, -1, -1, 2, 4, 6, 8
 };
@@ -56,21 +56,18 @@ static int ADPCM_DifBuf = 0;
 static int ADPCM_Pan = 0x00;
 static int OldR = 0, OldL = 0;
 
-/* The DAC output is AC coupled on the real machine.  The decoder level can sit
- * far from zero (a game that never stops the chip, e.g. Exciting Hour, leaves
- * it at about -23% of full scale between voices), and the pan register then
- * switches the channel on and off.  Without the coupling that level is cut in
- * one sample when the channel is muted, and jumps in again when it is
- * unmuted, which is heard as a click.  The coupling is applied to the DAC
- * value before the pan gate, as the capacitor is on the DAC side of it.
+/* ADPCM is decoded like XM6 2.06 ADPCM::Decode().  The decoder level leaks
+ * away by 245/256 per nibble, so a DC offset, or the level left behind when
+ * the data ends, dies out within a few milliseconds and no AC coupling stage
+ * is needed.  ADPCM_Out mirrors the level and is what gets saved.
  * These values are derived from the decoded stream and are not saved. */
-#define ADPCM_DC_SHIFT 10    /* ~23 ms time constant at 44.1 kHz (~7 Hz corner) */
+#define ADPCM_LEAK 245
+static int Xm6Sample = 0;    /* leaky decoder level (XM6 adpcm.sample) */
+static int Xm6Prev   = 0;    /* level the current nibble is faded from */
+static int Xm6Cur    = 0;    /* level the current nibble is faded to */
 static int32_t DacLast = 0;  /* last DAC value, held while no data arrives */
 static uint8_t GateLast = 0;
-static int32_t DcQ = 0;      /* Q16 estimate of the DAC's constant level */
-static int DcRebase = 0;     /* set when the decoder is restarted from zero */
 static int Outs[8];
-static int OutsIp[4];
 static int OutsIpR[4];
 static int OutsIpL[4];
 
@@ -82,7 +79,6 @@ int ADPCM_StateAction(StateMem *sm, int load, int data_only)
 		SFARRAY16(ADPCM_BufL, 96000),
 		SFARRAY16(ADPCM_BufR, 96000),
 
-		SFVAR(ADPCM_VolumeShift),
 		SFVAR(ADPCM_WrPtr),
 		SFVAR(ADPCM_RdPtr),
 
@@ -100,7 +96,6 @@ int ADPCM_StateAction(StateMem *sm, int load, int data_only)
 		SFVAR(OldR),
 		SFVAR(OldL),
 		SFARRAY32(Outs, 8),
-		SFARRAY32(OutsIp, 4),
 		SFARRAY32(OutsIpR, 4),
 		SFARRAY32(OutsIpL, 4),
 
@@ -113,39 +108,34 @@ int ADPCM_StateAction(StateMem *sm, int load, int data_only)
 	 * loading so the saved value cannot override the current core option. */
 	if (load && ret)
 	{
-		ADPCM_SetVolume((uint8_t)Config.PCM_VOL);
-		/* Resume with the coupling settled on the saved decoder level. */
+		ADPCM_SetVolume(Config.PCM_VOL);
+		/* Resume from the saved decoder level. */
 		DacLast = (int32_t)ADPCM_Out;
 		GateLast = (uint8_t)(ADPCM_Pan & 3);
-		DcQ = DacLast << 16;
-		DcRebase = 0;
+		Xm6Sample = Xm6Prev = Xm6Cur = ADPCM_Out;
 	}
 
 	return ret;
 }
 
 
+/* XM6 builds its difference table with integer shifts of the step size. */
 static void ADPCM_InitTable(void)
 {
-	int step, n;
-	static int bit[16][4] =
-	{
-		{ 1, 0, 0, 0}, { 1, 0, 0, 1}, { 1, 0, 1, 0}, { 1, 0, 1, 1},
-		{ 1, 1, 0, 0}, { 1, 1, 0, 1}, { 1, 1, 1, 0}, { 1, 1, 1, 1},
-		{-1, 0, 0, 0}, {-1, 0, 0, 1}, {-1, 0, 1, 0}, {-1, 0, 1, 1},
-		{-1, 1, 0, 0}, {-1, 1, 0, 1}, {-1, 1, 1, 0}, {-1, 1, 1, 1}
-	};
+	int step, n, base, diff;
 
 	for (step=0; step<=48; step++)
-   {
-		double val = floor(16.0 * pow ((double)1.1, (double)step));
+	{
+		base = (int)floor(16.0 * pow((double)1.1, (double)step));
 		for (n=0; n<16; n++)
-      {
-			dif_table[step*16+n] = bit[n][0] *
-			   (int)(val   * bit[n][1] +
-				 val/2 * bit[n][2] +
-				 val/4 * bit[n][3] +
-				 val/8);
+		{
+			diff = 0;
+			if ( n & 4 ) diff += base;
+			if ( n & 2 ) diff += (base >> 1);
+			if ( n & 1 ) diff += (base >> 2);
+			diff += (base >> 3);
+			if ( n & 8 ) diff = -diff;
+			dif_table[step*16+n] = diff;
 		}
 	}
 }
@@ -165,12 +155,31 @@ void FASTCALL ADPCM_PreUpdate(uint32_t clock)
 	}
 }
 
-/* Next stereo output sample: the AC coupled DAC level, then the pan gate. */
+static void ADPCM_WriteOne(uint8_t val, int valid);
+
+/* XM6 keeps decoding the filler byte 0x80 whenever no data arrives, which
+ * lets the level fade to zero.  Do the same, but only once the DMA has really
+ * stopped delivering, and not once the level has settled at zero. */
+static INLINE int ADPCM_NeedsIdle(void)
+{
+   if ( ADPCM_Playing && (DMA[3].CSR & 0x08) )
+      return 0;
+   if ( Xm6Sample >= -1 && Xm6Sample <= 1 && Xm6Cur == 0 )
+      return 0;
+   return 1;
+}
+
+/* Next stereo output sample: the DAC level, then the pan gate. */
 static INLINE void ADPCM_Fetch(int32_t *outl, int32_t *outr)
 {
-   int32_t dac, ac;
+   int32_t dac;
    uint8_t gate;
 
+   if ( ADPCM_WrPtr==ADPCM_RdPtr && ADPCM_NeedsIdle() )
+   {
+      ADPCM_WriteOne(0x00, 0);
+      ADPCM_WriteOne(0x08, 0);
+   }
    if ( ADPCM_WrPtr!=ADPCM_RdPtr )
    {
       dac  = ADPCM_BufR[ADPCM_RdPtr];
@@ -178,13 +187,6 @@ static INLINE void ADPCM_Fetch(int32_t *outl, int32_t *outr)
       ADPCM_RdPtr++;
       if ( ADPCM_RdPtr>=ADPCM_BufSize )
          ADPCM_RdPtr = 0;
-      if ( DcRebase )
-      {
-         /* The decoder restarted from zero: that jump is not part of the
-          * signal, so do not let it through the coupling. */
-         DcQ = dac << 16;
-         DcRebase = 0;
-      }
       DacLast  = dac;
       GateLast = gate;
    }
@@ -194,10 +196,8 @@ static INLINE void ADPCM_Fetch(int32_t *outl, int32_t *outr)
       dac  = DacLast;
       gate = (uint8_t)(ADPCM_Pan & 3);
    }
-   DcQ += ((dac << 16) - DcQ) >> ADPCM_DC_SHIFT;
-   ac   = (((dac << 16) - DcQ) + 0x8000) >> 16;
-   *outl = (gate & 1) ? 0 : ac;
-   *outr = (gate & 2) ? 0 : ac;
+   *outl = (gate & 1) ? 0 : dac;
+   *outr = (gate & 2) ? 0 : dac;
    OldL = (int)*outl;
    OldR = (int)*outr;
 }
@@ -221,7 +221,7 @@ void ADPCM_Update(int32_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
             DMA_Exec(3);
          ADPCM_Fetch(&outl, &outr);
 
-         outr       = (int32_t)((int64_t)outr * 40 * ADPCM_VolumeShift);
+         outr       = (int32_t)(((int64_t)outr * 40 * ADPCM_VolumeGain) >> 8);
          outs       = (int32_t)(((int64_t)outr + Outs[3]*2LL + Outs[2] +
                                   Outs[1]*157LL - Outs[0]*61LL) >> 8);
          Outs[2]    = Outs[3];
@@ -234,7 +234,7 @@ void ADPCM_Update(int32_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
          OutsIpR[2] = OutsIpR[3];
          OutsIpR[3] = outs;
 
-         outl       = (int32_t)((int64_t)outl * 40 * ADPCM_VolumeShift);
+         outl       = (int32_t)(((int64_t)outl * 40 * ADPCM_VolumeGain) >> 8);
          outs       = (int32_t)(((int64_t)outl + Outs[7]*2LL + Outs[6] +
                                   Outs[5]*157LL - Outs[4]*61LL) >> 8);
          Outs[6]    = Outs[7];
@@ -266,14 +266,14 @@ void ADPCM_Update(int32_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
             DMA_Exec(3);
          ADPCM_Fetch(&outl, &outr);
 
-         outs       = (int)(outr*ADPCM_VolumeShift);
+         outs       = (int)(((int64_t)outr * ADPCM_VolumeGain) >> 8);
 
          OutsIpR[0] = OutsIpR[1];
          OutsIpR[1] = OutsIpR[2];
          OutsIpR[2] = OutsIpR[3];
          OutsIpR[3] = outs;
 
-         outs       = (int)(outl*ADPCM_VolumeShift);
+         outs       = (int)(((int64_t)outl * ADPCM_VolumeGain) >> 8);
 
          OutsIpL[0] = OutsIpL[1];
          OutsIpL[1] = OutsIpL[2];
@@ -293,45 +293,46 @@ void ADPCM_Update(int32_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
       ADPCM_DifBuf += ADPCM_BufSize;
 }
 
-static INLINE void ADPCM_WriteOne(uint8_t val)
+/* One nibble, decoded like XM6 2.06 ADPCM::Decode(): leaky decoder, no
+ * clamp, "beep" removal near zero, and a linear fade from the previous level
+ * to the new one over the nibble.  valid is 0 for the 0x80 filler. */
+static void ADPCM_WriteOne(uint8_t val, int valid)
 {
-   ADPCM_Out += dif_table[(ADPCM_Step << 4) + val];
-	if ( ADPCM_Out>ADPCMMAX )
-      ADPCM_Out = ADPCMMAX;
-   else if ( ADPCM_Out<ADPCMMIN )
-      ADPCM_Out = ADPCMMIN;
+   int sample, store;
 
+   sample = dif_table[(ADPCM_Step << 4) + val];
    ADPCM_Step += index_shift[val & 0x07];
    ADPCM_Step  = index_table[ADPCM_Step + 1];
 
-	if ( OutsIp[0]==-1 )
-   {
-      OutsIp[0] =
-      OutsIp[1] =
-      OutsIp[2] =
-      OutsIp[3] = ADPCM_Out;
-   }
-   else
-   {
-      OutsIp[0] = OutsIp[1];
-      OutsIp[1] = OutsIp[2];
-      OutsIp[2] = OutsIp[3];
-      OutsIp[3] = ADPCM_Out;
-   }
+   store      = ((sample << 8) + (Xm6Sample * ADPCM_LEAK)) >> 8;
+   Xm6Prev    = Xm6Sample;
+   Xm6Sample  = store;
 
-	while ( ADPCM_SampleRate>ADPCM_Count ) {
-		if ( ADPCM_Playing ) {
-			int ratio = (((ADPCM_Count/100)*FM_IPSCALE)/(ADPCM_SampleRate/100));
-			int tmp = INTERPOLATE(OutsIp, ratio);
-			if ( tmp>ADPCMMAX ) tmp = ADPCMMAX; else if ( tmp<ADPCMMIN ) tmp = ADPCMMIN;
-			ADPCM_BufR[ADPCM_WrPtr] = (int16_t)tmp;
-			ADPCM_BufL[ADPCM_WrPtr] = (int16_t)tmp;
-			ADPCM_BufG[ADPCM_WrPtr++] = (uint8_t)(ADPCM_Pan & 3);
-			if ( ADPCM_WrPtr>=ADPCM_BufSize ) ADPCM_WrPtr = 0;
-		}
-		ADPCM_Count += ADPCM_ClockRate;
-	}
-	ADPCM_Count -= ADPCM_SampleRate;
+   if ( !valid )
+   {
+      if ( Xm6Sample < 0 ) Xm6Sample++;
+      if ( Xm6Sample > 0 ) Xm6Sample--;
+   }
+   if ( Xm6Sample == 0 || Xm6Sample == -1 || Xm6Sample == 1 )
+      store = 0;
+
+   Xm6Cur = store;
+   ADPCM_Out = Xm6Sample;
+
+   while ( ADPCM_SampleRate>ADPCM_Count ) {
+      int64_t pos = (int64_t)ADPCM_Count + ADPCM_ClockRate;
+      int tmp;
+
+      if ( pos>(int64_t)ADPCM_SampleRate ) pos = ADPCM_SampleRate;
+      tmp = Xm6Prev + (int)(((int64_t)(Xm6Cur-Xm6Prev) * pos) / (int64_t)ADPCM_SampleRate);
+      if ( tmp>32767 ) tmp = 32767; else if ( tmp<-32768 ) tmp = -32768;
+      ADPCM_BufR[ADPCM_WrPtr] = (int16_t)tmp;
+      ADPCM_BufL[ADPCM_WrPtr] = (int16_t)tmp;
+      ADPCM_BufG[ADPCM_WrPtr++] = (uint8_t)(ADPCM_Pan & 3);
+      if ( ADPCM_WrPtr>=ADPCM_BufSize ) ADPCM_WrPtr = 0;
+      ADPCM_Count += ADPCM_ClockRate;
+   }
+   ADPCM_Count -= ADPCM_SampleRate;
 }
 
 /* True while the ADPCM chip is running. The chip only raises its DMA request
@@ -349,22 +350,17 @@ void FASTCALL ADPCM_Write(uint32_t adr, uint8_t data)
          ADPCM_Playing = 0;
       else if ( data&2 )
       {
-         if ( !ADPCM_Playing )
-         {
-            ADPCM_Step    = 0;
-            ADPCM_Out     = 0;
-            DcRebase      = 1;
-            ADPCM_Playing = 1;
-         }
-         OutsIp[0] = OutsIp[1] = OutsIp[2] = OutsIp[3] = -1;
+         /* XM6 restarts the step index on every play command. */
+         ADPCM_Step    = 0;
+         ADPCM_Playing = 1;
       }
    }
    else if ( adr==0xe92003 )
    {
 		if ( ADPCM_Playing )
       {
-         ADPCM_WriteOne((uint8_t)(data & 15));
-         ADPCM_WriteOne((uint8_t)((data >> 4) & 15));
+         ADPCM_WriteOne((uint8_t)(data & 15), 1);
+         ADPCM_WriteOne((uint8_t)((data >> 4) & 15), 1);
       }
 	}
 }
@@ -376,14 +372,25 @@ uint8_t FASTCALL ADPCM_Read(uint32_t adr)
 	return 0x00;
 }
 
-void ADPCM_SetVolume(uint8_t vol)
-{
-	if ( vol>16 ) vol=16;
+/* Volume in percent.  100 is the default level and corresponds to 0.8 of the
+ * unscaled output (the 12-bit DAC range mapped to the full 16-bit range).  Up
+ * to 100 the gain is linear, from 100 to 200 it rises evenly in dB up to 3.0
+ * times the unscaled output.  Loud passages are then compressed by the final
+ * limiter. */
+#define ADPCM_GAIN_AT_100 0.8
+#define ADPCM_GAIN_AT_200 3.0
 
-	if ( vol )
-		ADPCM_VolumeShift = (int)((double)16/pow(1.189207115, (16-vol)));
+void ADPCM_SetVolume(int percent)
+{
+	double gain;
+
+	if ( percent<0 ) percent = 0;
+	if ( percent>200 ) percent = 200;
+	if ( percent<=100 )
+		gain = ADPCM_GAIN_AT_100 * (double)percent / 100.0;
 	else
-		ADPCM_VolumeShift = 0;
+		gain = ADPCM_GAIN_AT_100 * pow(ADPCM_GAIN_AT_200 / ADPCM_GAIN_AT_100, (double)(percent-100) / 100.0);
+	ADPCM_VolumeGain = (int)(gain * 16.0 * 256.0 + 0.5);
 }
 
 void ADPCM_SetPan(int n)
@@ -412,19 +419,17 @@ void ADPCM_Init(void)
 	ADPCM_WrPtr      = 0;
 	ADPCM_RdPtr      = 0;
 	ADPCM_Out        = 0;
+	Xm6Sample        = Xm6Prev = Xm6Cur = 0;
 	ADPCM_Step       = 0;
 	ADPCM_Playing    = 0;
 	ADPCM_SampleRate = (44100 * 12);
 	ADPCM_PreCounter = 0;
 	memset(Outs, 0, sizeof(Outs));
-	OutsIp[0]  = OutsIp[1]  = OutsIp[2]  = OutsIp[3]  = -1;
 	OutsIpR[0] = OutsIpR[1] = OutsIpR[2] = OutsIpR[3] = 0;
 	OutsIpL[0] = OutsIpL[1] = OutsIpL[2] = OutsIpL[3] = 0;
 	OldL = OldR = 0;
 	DacLast = 0;
 	GateLast = 0;
-	DcQ = 0;
-	DcRebase = 0;
 
 	ADPCM_SetPan(0x0b);
 	ADPCM_InitTable();

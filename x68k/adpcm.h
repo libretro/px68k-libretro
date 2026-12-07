@@ -9,7 +9,7 @@ void ADPCM_Update(int32_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep);
 void FASTCALL ADPCM_Write(uint32_t adr, uint8_t data);
 uint8_t FASTCALL ADPCM_Read(uint32_t adr);
 
-void ADPCM_SetVolume(uint8_t vol);
+void ADPCM_SetVolume(int percent);
 void ADPCM_SetPan(int n);
 void ADPCM_SetClock(int n);
 int ADPCM_IsPlaying(void);
