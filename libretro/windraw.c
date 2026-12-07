@@ -38,12 +38,14 @@
 #include "tvram.h"
 #include "joystick.h"
 #include "keyboard.h"
+#include "windraw.h"
 
 #define		SCREEN_WIDTH		768
-#define		FULLSCREEN_WIDTH	800
+#define		FULLSCREEN_WIDTH	SCRBUF_STRIDE
 
 extern uint16_t *videoBuffer;
 uint16_t menu_buffer[800*600];
+uint32_t video_pitch_pixels = 800;
 
 extern uint8_t Debug_Text, Debug_Grp, Debug_Sp;
 
@@ -57,7 +59,7 @@ void WinDraw_Init(void)
 	WinDraw_Pal16G = 0x07e0;
 	WinDraw_Pal16B = 0x001f;
 
-	ScrBuf         = (uint16_t *)calloc(800 * 600, sizeof(uint16_t));
+	ScrBuf         = (uint16_t *)calloc(SCRBUF_STRIDE * SCRBUF_HEIGHT, sizeof(uint16_t));
 }
 
 void WinDraw_Cleanup(void)
@@ -162,13 +164,14 @@ void FASTCALL WinDraw_Draw(void)
 	if (CHANGEAV==1)
 	{
 		/* Clamp only frontend presentation dimensions; do not alter CRTC state. */
-        retrow = TextDotX > 800 ? 800 : TextDotX;
-        retroh = ey > 600 ? 600 : ey;
+        retrow = TextDotX > SCRBUF_STRIDE ? SCRBUF_STRIDE : TextDotX;
+        retroh = ey > SCRBUF_HEIGHT ? SCRBUF_HEIGHT : ey;
         if (!retrow) retrow = 1;
         if (!retroh) retroh = 1;
 	}
 
 	videoBuffer = (uint16_t*)ScrBuf;
+	video_pitch_pixels = SCRBUF_STRIDE;
 }
 
 #define WD_MEMCPY(src) memcpy(&ScrBuf[adr], (src), TextDotX * 2)
@@ -412,7 +415,7 @@ void WinDraw_DrawLine(void)
 	/* CRTC registers may contain transitional values while software changes
      * video modes. Never let these values index beyond the host framebuffer
      * or the 1024-entry dirty-line table. Preserve the emulated registers. */
-    if (!ScrBuf || VLINE >= 600 || VLINE >= 1024 ||
+    if (!ScrBuf || VLINE >= SCRBUF_HEIGHT ||
         TextDotX == 0 || TextDotX > FULLSCREEN_WIDTH)
         return;
 
@@ -2097,7 +2100,7 @@ void WinDraw_DrawOSDKeyboard(uint16_t *dst, const uint16_t *src,
             for (sx = sx0; sx < sx1; sx++)
             {
                uint16_t pixel;
-               pixel = src[sy * 800 + sx];
+               pixel = src[sy * SCRBUF_STRIDE + sx];
                wx = ((x1 < (double)(sx + 1)) ? x1 : (double)(sx + 1)) -
                     ((x0 > (double)sx) ? x0 : (double)sx);
                weight = wx * wy;
@@ -2453,6 +2456,7 @@ void WinDraw_DrawMenu(int menu_state, int mkey_pos, int mkey_y, int *mval_y)
    p6m.ml_x = text_x;
    draw_str(menu_item_desc[mkey_y]);
    videoBuffer = (uint16_t *)menu_buffer;
+   video_pitch_pixels = 800;
 }
 
 /* Number of explorer rows available without an expanded filename. */
@@ -2773,6 +2777,7 @@ void WinDraw_DrawMenufile(struct menu_flist *mfl)
    }
    p6m.mbcolor = 0;
    videoBuffer = (uint16_t *)menu_buffer;
+   video_pitch_pixels = 800;
 }
 
 void WinDraw_ClearMenuBuffer(void)
