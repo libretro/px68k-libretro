@@ -45,6 +45,7 @@ static uint8_t		MIDI_RegHigh = 0;
 static uint8_t		MIDI_Vector = 0;
 static uint8_t		MIDI_IntEnable = 0;
 static uint8_t		MIDI_IntVect = 0;
+static uint8_t		MIDI_IntPend = 0;	/* bit n: interrupt of vector offset n*2 raised, not yet acknowledged */
 static uint8_t		MIDI_IntFlag = 0;
 static uint32_t		MIDI_Buffered = 0;
 static int32_t		MIDI_BufTimer = 3333;
@@ -53,6 +54,13 @@ static uint32_t		MIDI_GTimerMax = 0;
 static uint32_t		MIDI_MTimerMax = 0;
 static int32_t		MIDI_GTimerVal = 0;
 static int32_t		MIDI_MTimerVal = 0;
+/* YM3802 playback counter (ISR/IER bit 2, vector base+4) */
+static uint8_t		MIDI_SCR = 1;
+static uint16_t		MIDI_SPR = 0;
+static uint32_t		MIDI_STR = 0xffff8000;
+static int32_t		MIDI_PBTimerVal = 0;
+static uint8_t		MIDI_PBISR = 0;
+static uint8_t		MIDI_PBReq = 0;
 static uint8_t		MIDI_MODULE = MIDI_NOTUSED;
 
 static uint8_t MIDI_ResetType[5] = {
@@ -126,6 +134,7 @@ int MIDI_StateAction(StateMem *sm, int load, int data_only)
 		SFVAR(MIDI_Vector),
 		SFVAR(MIDI_IntEnable),
 		SFVAR(MIDI_IntVect),
+		SFVAR(MIDI_IntPend),
 		SFVAR(MIDI_IntFlag),
 		SFVAR(MIDI_Buffered),
 		SFVAR(MIDI_BufTimer),
@@ -134,6 +143,12 @@ int MIDI_StateAction(StateMem *sm, int load, int data_only)
 		SFVAR(MIDI_MTimerMax),
 		SFVAR(MIDI_GTimerVal),
 		SFVAR(MIDI_MTimerVal),
+		SFVAR(MIDI_SCR),
+		SFVAR(MIDI_SPR),
+		SFVAR(MIDI_STR),
+		SFVAR(MIDI_PBTimerVal),
+		SFVAR(MIDI_PBISR),
+		SFVAR(MIDI_PBReq),
 		SFVAR(MIDI_MODULE),
 
 		SFARRAY(DelayBuf, ((4 + 1) * MIDIDELAYBUF)),
@@ -230,15 +245,73 @@ void MIDI_Message(uint8_t mes);
 
 static uint32_t FASTCALL MIDI_Int(uint8_t irq)
 {
+	int i;
+
 	IRQH_IRQCallBack(irq);
 	if ( irq==4 )
+	{
+		/* the vector is decided at acknowledge time: lowest pending source */
+		for (i=0; i<8; i++)
+		{
+			if ( MIDI_IntPend&(1<<i) )
+			{
+				MIDI_IntPend &= (uint8_t)~(1<<i);
+				MIDI_IntVect = (uint8_t)(i<<1);
+				break;
+			}
+		}
+		if ( MIDI_IntPend )		/* others still waiting: interrupt again */
+			IRQH_Int(4, &MIDI_Int);
 		return (uint32_t)(MIDI_Vector|MIDI_IntVect);
+	}
 	return (uint32_t)(-1);
+}
+
+static void MIDI_Raise(uint8_t vect)
+{
+	MIDI_IntPend |= (uint8_t)(1<<(vect>>1));
+	MIDI_IntVect = vect;
+	IRQH_Int(4, &MIDI_Int);
+}
+
+/* Period of one MIDI clock sub-tick: MTR * 8us divided by the interpolation
+ * counter SCR (MTR <= 1 means the slowest setting, 131ms), in 10MHz clocks. */
+static int32_t MIDI_ClockPeriod(void)
+{
+	int32_t p;
+
+	p = (MIDI_MTimerMax <= 1) ? 1310720 : (int32_t)(MIDI_MTimerMax * 80);
+	p /= (int32_t)(MIDI_SCR ? MIDI_SCR : 1);
+	if ( p < 1 ) p = 1;
+	return p;
+}
+
+/* Raise the playback counter interrupt when pending, enabled (IER bit 2)
+ * and the interrupt output is enabled (IMR bit 1). */
+static void MIDI_PBCheck(void)
+{
+	if ( MIDI_PBISR && (!MIDI_PBReq) && (MIDI_IntEnable&0x04) && (MIDI_R05&0x02) )
+	{
+		MIDI_PBReq = 1;
+		MIDI_IntFlag |= 0x04;
+		MIDI_Raise(0x04);
+	}
 }
 
 void FASTCALL MIDI_Timer(uint32_t clk)
 {
 	if ( !Config.MIDI_SW ) return;	/* return when MIDI is OFF */
+
+	/* Playback counter: counts down once per MIDI clock sub-tick and flags
+	 * an interrupt while it is negative. It stops at 0xffff8000. */
+	MIDI_PBTimerVal -= (int32_t)clk;
+	while ( MIDI_PBTimerVal<0 )
+	{
+		MIDI_PBTimerVal += MIDI_ClockPeriod();
+		if ( MIDI_STR!=0xffff8000 ) MIDI_STR--;
+		if ( MIDI_STR>=0xffff8000 ) MIDI_PBISR = 1;
+	}
+	if ( MIDI_PBISR ) MIDI_PBCheck();
 
 	MIDI_BufTimer -= clk;
 	if (MIDI_BufTimer<0)
@@ -251,8 +324,7 @@ void FASTCALL MIDI_Timer(uint32_t clk)
 			if ( (MIDI_Buffered<MIDIFIFOSIZE)&&(MIDI_IntEnable&0x40) )		/* Tx FIFO Empty Interrupt（エトプリ） */
 			{
 				MIDI_IntFlag |= 0x40;
-				MIDI_IntVect = 0x0c;
-				IRQH_Int(4, &MIDI_Int);
+				MIDI_Raise(0x0c);
 			}
 		}
 	}
@@ -266,8 +338,7 @@ void FASTCALL MIDI_Timer(uint32_t clk)
 			if ( (!(MIDI_R05&0x80))&&(MIDI_IntEnable&0x02) )
 			{
 				MIDI_IntFlag |= 0x02;
-				MIDI_IntVect = 0x02;
-				IRQH_Int(4, &MIDI_Int);
+				MIDI_Raise(0x02);
 			}
 		}
 	}
@@ -281,8 +352,7 @@ void FASTCALL MIDI_Timer(uint32_t clk)
 			if ( MIDI_IntEnable&0x80 )
 			{
 				MIDI_IntFlag |= 0x80;
-				MIDI_IntVect = 0x0e;
-				IRQH_Int(4, &MIDI_Int);
+				MIDI_Raise(0x0e);
 			}
 		}
 	}
@@ -365,8 +435,15 @@ void MIDI_Init(void)
 	MIDI_Vector = 0;
 	MIDI_IntEnable = 0;
 	MIDI_IntVect = 0;
+	MIDI_IntPend = 0;
 	MIDI_IntFlag = 0;
 	MIDI_R05 = 0;
+	MIDI_SCR = 1;
+	MIDI_SPR = 0;
+	MIDI_STR = 0xffff8000;
+	MIDI_PBISR = 0;
+	MIDI_PBReq = 0;
+	MIDI_PBTimerVal = MIDI_ClockPeriod();
 
 	MIDI_CTRL = MIDICTRL_READY;
 	MIDI_LAST = 0x80;
@@ -656,9 +733,16 @@ void FASTCALL MIDI_Write(uint32_t adr, uint8_t data)
 			if (data&0x80)
 				MIDI_Init();
 			break;
+		case 0x07:			/* R03: interrupt clear register */
+			MIDI_IntFlag &= (uint8_t)~data;
+			if ( data&0x04 )
+			{
+				MIDI_PBISR = 0;
+				MIDI_PBReq = 0;
+			}
+			break;
 		case 0x01:
 		case 0x05:
-		case 0x07:
 			break;
 		case 0x09:			/* R04, 14, ... 94 */
 			switch(MIDI_RegHigh)
@@ -685,6 +769,19 @@ void FASTCALL MIDI_Write(uint32_t adr, uint8_t data)
 			{
 				case 0:
 					MIDI_R05 = data;
+					MIDI_PBCheck();
+					break;
+				case 7:			/* SCR: clock interpolation, playback counter */
+					MIDI_SCR = data&0x0f;
+					if ( !MIDI_SCR ) MIDI_SCR = 1;
+					if ( data&0x10 )
+						MIDI_STR = 0;
+					if ( data&0x20 )
+					{
+						MIDI_STR += MIDI_SPR;
+						if ( (MIDI_STR>=0x8000)&&(MIDI_STR<0x10000) )
+							MIDI_STR = 0x8000;
+					}
 					break;
 				case 1:
 				case 2:
@@ -692,7 +789,6 @@ void FASTCALL MIDI_Write(uint32_t adr, uint8_t data)
 				case 4:
 				case 5:
 				case 6:
-				case 7:
 				case 9:
 					break;
 				case 8:
@@ -707,6 +803,10 @@ void FASTCALL MIDI_Write(uint32_t adr, uint8_t data)
 			{
 				case 0:
 					MIDI_IntEnable = data;
+					MIDI_PBCheck();
+					break;
+				case 7:			/* SPR low: playback counter preset */
+					MIDI_SPR = (uint16_t)((MIDI_SPR&0xff00)|data);
 					break;
 				case 5:			/* Out Data Byte */
 					if (!MIDI_Buffered)
@@ -722,12 +822,13 @@ void FASTCALL MIDI_Write(uint32_t adr, uint8_t data)
 				case 3:
 				case 4:
 				case 6:
-				case 7:
 				case 9:
 					break;
 			}
 			break;
 		case 0x0f:			/* R07, 17, ... 97 */
+			if (MIDI_RegHigh == 7)		/* SPR high */
+				MIDI_SPR = (uint16_t)((MIDI_SPR&0x00ff)|(((uint16_t)(data&0x7f))<<8));
 			if (MIDI_RegHigh == 8)
 			{
 				MIDI_MTimerMax = (MIDI_MTimerMax&0xff)|(((uint32_t)(data&0x3f))*256);
