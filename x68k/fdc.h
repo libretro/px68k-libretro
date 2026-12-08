@@ -12,6 +12,7 @@ void FDC_SetForceReady(int n);
 void FDC_SetSpeed(int speed);
 void FDC_Tick(int ticks);
 int FDC_IsDataReady(void);
+void FDC_DMATerminalCount(void);
 int FDC_StateAction(StateMem *sm, int load, int data_only);
 
 #endif /* _WINX68K_FDC_H */

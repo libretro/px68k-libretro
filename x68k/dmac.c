@@ -617,6 +617,7 @@ int FASTCALL DMA_Exec(int ch)
 				DMA[ch].CSR |= 0x80;
 				DMA[ch].CSR &= 0xf7;
 				DMAINT(ch)
+				if ( ch==0 ) FDC_DMATerminalCount();	/* DONE -> FDC TC */
 			}
 		}
 		/* limited-rate: allow a burst of units per call (was 1 per scanline).
