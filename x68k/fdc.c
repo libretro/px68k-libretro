@@ -355,6 +355,28 @@ int FDC_IsDataReady(void)
 }
 
 
+/*
+ * Terminal count from DMAC channel 0 (its DONE line is wired to the FDC's TC
+ * input). A real FDC stops at the end of the sector being transferred when TC
+ * is asserted, instead of running on to EOT. Drivers such as ALLEX DOS always
+ * send EOT=8 and rely on TC to stop after the requested number of sectors.
+ * By now the last byte has been moved, so the model has already primed the next
+ * sector: drop it and end the execution phase (result phase + interrupt).
+ */
+void FDC_DMATerminalCount(void)
+{
+	if ( !fdc.bufnum ) return;
+	if ( (fdc.cmd==6)||(fdc.cmd==12)||(fdc.cmd==2) ) {	/* ReadData, ReadDeletedData, ReadDiagnostic */
+		fdct.delay = 0;
+		fdct.kind  = FDCD_NONE;
+		fdc.rdptr  = 0;
+		FDC_EPhaseEnd();
+	} else if ( ((fdc.cmd==5)||(fdc.cmd==9)) && (fdc.wrptr==0) ) {
+		FDC_EPhaseEnd();
+	}
+}
+
+
 
 static void FDC_ExecCmd(void)
 {
