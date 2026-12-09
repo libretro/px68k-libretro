@@ -432,14 +432,12 @@ void WinDraw_DrawLine(void)
 		{
 			int s1 = (((BG_Regs[0x11] & 4) ? 2 : 1) -
 			          ((BG_Regs[0x11] & 16) ? 1 : 0));
-			int s2 = (((CRTC_Regs[0x29] & 4) ? 2 : 1) -
-			          ((CRTC_Regs[0x29] & 16) ? 1 : 0));
+			int s2 = CRTC_VShift();
 			uint32_t sprite_line = VLINE;
 			sprite_line <<= s1;
 			sprite_line >>= s2;
 			if (!(BG_Regs[0x11] & 16))
-				sprite_line -= ((BG_Regs[0x0f] >> s1) -
-				                (CRTC_Regs[0x0d] >> s2));
+				sprite_line -= BG_VStartOffset(s1, s2);
 			if (!BG_SpriteOnLine(sprite_line))
 				return;
 		}
@@ -609,11 +607,11 @@ void WinDraw_DrawLine(void)
 		{
 			int s1, s2;
 			s1 = (((BG_Regs[0x11]  &4)?2:1)-((BG_Regs[0x11]  &16)?1:0));
-			s2 = (((CRTC_Regs[0x29]&4)?2:1)-((CRTC_Regs[0x29]&16)?1:0));
+			s2 = CRTC_VShift();
 			VLINEBG = VLINE;
 			VLINEBG <<= s1;
 			VLINEBG >>= s2;
-			if ( !(BG_Regs[0x11]&16) ) VLINEBG -= ((BG_Regs[0x0f]>>s1)-(CRTC_Regs[0x0d]>>s2));
+			if ( !(BG_Regs[0x11]&16) ) VLINEBG -= BG_VStartOffset(s1, s2);
 			BG_DrawLine(!ton, 0);
 			bgon = 1;
 		}
@@ -624,11 +622,11 @@ void WinDraw_DrawLine(void)
 		{
 			int s1, s2;
 			s1 = (((BG_Regs[0x11]  &4)?2:1)-((BG_Regs[0x11]  &16)?1:0));
-			s2 = (((CRTC_Regs[0x29]&4)?2:1)-((CRTC_Regs[0x29]&16)?1:0));
+			s2 = CRTC_VShift();
 			VLINEBG = VLINE;
 			VLINEBG <<= s1;
 			VLINEBG >>= s2;
-			if ( !(BG_Regs[0x11]&16) ) VLINEBG -= ((BG_Regs[0x0f]>>s1)-(CRTC_Regs[0x0d]>>s2));
+			if ( !(BG_Regs[0x11]&16) ) VLINEBG -= BG_VStartOffset(s1, s2);
 			memset(Text_TrFlag, 0, TextDotX+16);
 			BG_DrawLine(1, 1);
 			bgon = 1;

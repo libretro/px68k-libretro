@@ -45,7 +45,7 @@ C68k_Exec_Next:
 
 				if (BusErrHandling) {
 					SWAP_SP();
-					PUSH_32_F(GET_PC() - 2);
+					PUSH_32_F(GET_PC());
 					PUSH_16_F(GET_SR());
 					CPU->A[7] -= 2;
 					PUSH_32_F(BusErrAdr);

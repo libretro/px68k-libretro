@@ -149,11 +149,20 @@ static void Sprite_Regs_Apply(uint32_t adr, uint8_t data)
 {
 	int v  = 0;
 	int s1 = (((BG_Regs[0x11]  &4)?2:1)-((BG_Regs[0x11]  &16)?1:0));
-	int s2 = (((CRTC_Regs[0x29]&4)?2:1)-((CRTC_Regs[0x29]&16)?1:0));
-	if ( !(BG_Regs[0x11]&16) ) v = ((BG_Regs[0x0f]>>s1)-(CRTC_Regs[0x0d]>>s2));
+	int s2 = CRTC_VShift();
+	if ( !(BG_Regs[0x11]&16) ) v = BG_VStartOffset(s1, s2);
 	if (Sprite_Regs[adr] != data)
 	{
 		uint16_t t0, t, *pw;
+
+		/* Interlaced HF mode: a BG line is shown on several output lines, so the
+		 * 16 lines marked below do not cover the sprite. Redraw everything. */
+		if ( CRTC_IsInterlaceHF() )
+		{
+			Sprite_Regs[adr] = data;
+			TVRAM_SetAllDirty();
+			return;
+		}
 
 		v = BG_VLINE - 16 - v;
 		/* get YPOS pointer (Sprite_Regs[] is little endian) */
@@ -388,6 +397,16 @@ struct SPRITECTRLTBL {
 } __attribute__ ((packed));
 #pragma pack(pop)
 typedef struct SPRITECTRLTBL SPRITECTRLTBL_T;
+
+/* Vertical offset between the CRTC display start and the BG/sprite counter
+ * start. In the interlaced HF mode both registers are in rasters, so only
+ * their difference matters (Toy Pop: R06=$a0, BG R0f=$a1). */
+int BG_VStartOffset(int s1, int s2)
+{
+	if ( CRTC_IsInterlaceHF() )
+		return ((int)BG_Regs[0x0f] - (int)CRTC_Regs[0x0d]) / (1<<s1);
+	return ((int)BG_Regs[0x0f]>>s1) - ((int)CRTC_Regs[0x0d]>>s2);
+}
 
 /* Return nonzero when a hardware sprite covers this emulated scanline.
  * Keep the coordinate conversion identical to Sprite_DrawLineMcr() so the
