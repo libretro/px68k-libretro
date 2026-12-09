@@ -35,4 +35,6 @@ int BG_SpriteOnLine(uint32_t vlinebg);
 
 int BG_StateAction(StateMem *sm, int load, int data_only);
 
+int BG_VStartOffset(int s1, int s2);
+
 #endif /* _WINX68K_BG_H */

@@ -303,6 +303,23 @@ float CRTC_FullHeightLines(void)
    return ((CRTC_Regs[0x29] & 4) && VLINE_TOTAL >= 400) ? 512.0f : 256.0f;
 }
 
+
+/* Vertical scale shift of the CRTC mode, compared with the BG/sprite
+ * controller line counter: 15kHz = 1, 15kHz interlace = 2, 31kHz = 0.
+ * HF=1 with VD=2 (e.g. IOCS _CRTMOD 18, Toy Pop) is an interlaced mode which
+ * draws every raster twice, so count it like the 15kHz interlace one. */
+int CRTC_IsInterlaceHF(void)
+{
+	return ( (CRTC_Regs[0x29] & 0x1c) == 0x18 ) ? 1 : 0;
+}
+
+int CRTC_VShift(void)
+{
+	if ( CRTC_IsInterlaceHF() )
+		return 2;
+	return ((CRTC_Regs[0x29] & 4) ? 2 : 1) - ((CRTC_Regs[0x29] & 16) ? 1 : 0);
+}
+
 static void CRTC_ScreenChanged(void)
 {
    static int last_vidmode = -1;
